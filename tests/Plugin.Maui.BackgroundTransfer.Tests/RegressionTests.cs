@@ -114,7 +114,7 @@ public sealed class RegressionTests : IAsyncLifetime
 		}));
 		var app = new FuncHandler(_ => Task.CompletedTask);
 		this.resolve = () => app;
-		TransferCoordinator manager = this.Create(new BackgroundTransferOptions { ConfigureHttpHandler = Throttle });
+		TransferCoordinator manager = this.Create(new BackgroundTransferOptions { ConfigureHttpHandler = handler => Throttle(handler, () => app.Renewals == 0) });
 
 		await manager.EnqueueAsync(this.Upload("u", 12_000_000, new Uri(web.Urls.First() + "/up"), new() { ["Authorization"] = "Bearer old" }));
 
@@ -646,14 +646,17 @@ public sealed class RegressionTests : IAsyncLifetime
 	/// Makes the uplink slow (1.5 MB/s), with a small buffer of the socket.
 	/// </summary>
 	/// <param name="handler">The handler of the library.</param>
+	/// <param name="slow">Whether it is slow now.</param>
 	/// <returns>The handler.</returns>
-	private static HttpMessageHandler Throttle(SocketsHttpHandler handler)
+	private static HttpMessageHandler Throttle(SocketsHttpHandler handler, Func<bool> slow)
 	{
+		// The answer decides, not how busy the machine of the tests is
+		handler.Expect100ContinueTimeout = TimeSpan.FromSeconds(15);
 		handler.ConnectCallback = async (context, token) =>
 		{
 			var socket = new Socket(SocketType.Stream, ProtocolType.Tcp) { NoDelay = true, SendBufferSize = 65536 };
 			await socket.ConnectAsync(context.DnsEndPoint, token);
-			return new SlowStream(socket);
+			return new SlowStream(socket, slow);
 		};
 		return handler;
 	}
@@ -919,7 +922,8 @@ public sealed class RegressionTests : IAsyncLifetime
 	/// A connection with a slow uplink.
 	/// </summary>
 	/// <param name="socket">The socket.</param>
-	private sealed class SlowStream(Socket socket) : NetworkStream(socket, true)
+	/// <param name="slow">Whether it is slow now.</param>
+	private sealed class SlowStream(Socket socket, Func<bool> slow) : NetworkStream(socket, true)
 	{
 		/// <summary>
 		/// Writes slowly.
@@ -934,7 +938,10 @@ public sealed class RegressionTests : IAsyncLifetime
 				int count = Math.Min(buffer.Length, 16384);
 				await base.WriteAsync(buffer[..count], cancellationToken);
 				buffer = buffer[count..];
-				await Task.Delay(TimeSpan.FromSeconds(count / 1_500_000d), cancellationToken);
+				if (slow())
+				{
+					await Task.Delay(TimeSpan.FromSeconds(count / 1_500_000d), cancellationToken);
+				}
 			}
 		}
 	}

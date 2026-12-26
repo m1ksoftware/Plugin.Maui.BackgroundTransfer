@@ -119,6 +119,25 @@ internal sealed class TestServer : IAsyncDisposable
 	public bool SecureUploads { get; set; }
 
 	/// <summary>
+	/// The part being received of each upload: what stops it, and its end.
+	/// </summary>
+	private readonly Dictionary<string, (CancellationTokenSource Stop, Task Ended)> parts = [];
+
+	/// <summary>
+	/// Gets a value indicating whether some bytes of an upload of <c>/files</c> arrived.
+	/// </summary>
+	public bool HasUploadedBytes
+	{
+		get
+		{
+			lock (this.Uploads)
+			{
+				return this.Uploads.Values.Any(u => u.Content.Length > 0);
+			}
+		}
+	}
+
+	/// <summary>
 	/// Gets the ETag of <c>/file</c>.
 	/// </summary>
 	public static string FileTag => "\"v1\"";
@@ -154,6 +173,19 @@ internal sealed class TestServer : IAsyncDisposable
 	public Uri At(string path) => new(this.BaseAddress, path);
 
 	/// <summary>
+	/// Tells whether a path received a request.
+	/// </summary>
+	/// <param name="path">The path.</param>
+	/// <returns><see langword="true"/> when it did.</returns>
+	public bool WasHit(string path)
+	{
+		lock (this.Hits)
+		{
+			return this.Hits.ContainsKey(path);
+		}
+	}
+
+	/// <summary>
 	/// Stops the server.
 	/// </summary>
 	/// <returns>A task that completes when stopped.</returns>
@@ -183,12 +215,53 @@ internal sealed class TestServer : IAsyncDisposable
 	private bool Authorized(HttpContext context) => context.Request.Headers.Authorization.ToString() == $"Bearer {this.ValidToken}";
 
 	/// <summary>
+	/// A request of a resumable upload, one at a time for each upload: a new one stops the part still being received (its
+	/// client went away), as the servers do, or both would write.
+	/// </summary>
+	/// <param name="context">The request.</param>
+	/// <param name="id">The id of the upload.</param>
+	/// <returns>A task.</returns>
+	private async Task ServeUploadAloneAsync(HttpContext context, string id)
+	{
+		using var stop = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+		var ended = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		(CancellationTokenSource Stop, Task Ended) before;
+		lock (this.parts)
+		{
+			before = this.parts.GetValueOrDefault(id);
+			this.parts[id] = (stop, ended.Task);
+			if (before.Ended is { IsCompleted: false })
+			{
+				before.Stop.Cancel();
+			}
+		}
+
+		try
+		{
+			await (before.Ended ?? Task.CompletedTask);
+			await this.ServeUploadAsync(context, id, stop.Token);
+		}
+		catch (OperationCanceledException)
+		{
+			context.Abort();
+		}
+		finally
+		{
+			lock (this.parts)
+			{
+				ended.SetResult();
+			}
+		}
+	}
+
+	/// <summary>
 	/// A server of resumable uploads (tus 1.0.0, creation).
 	/// </summary>
 	/// <param name="context">The request.</param>
 	/// <param name="id">The id of the upload, or <see langword="null"/> to create one.</param>
+	/// <param name="stop">Stops receiving a part.</param>
 	/// <returns>A task.</returns>
-	private async Task ServeUploadAsync(HttpContext context, string? id)
+	private async Task ServeUploadAsync(HttpContext context, string? id, CancellationToken stop)
 	{
 		string method = context.Request.Method;
 		long? offset = context.Request.Headers["Upload-Offset"].ToString() is { Length: > 0 } text ? long.Parse(text, System.Globalization.CultureInfo.InvariantCulture) : null;
@@ -246,8 +319,10 @@ internal sealed class TestServer : IAsyncDisposable
 			byte[] buffer = new byte[65536];
 			int read;
 			int? cut = this.CutUploadAfter;
-			while ((read = await context.Request.Body.ReadAsync(buffer)) > 0)
+			TimeSpan pause = this.UploadPause;
+			while ((read = await context.Request.Body.ReadAsync(buffer, stop)) > 0)
 			{
+				stop.ThrowIfCancellationRequested();
 				upload.Content.Write(buffer, 0, read);
 				received += read;
 				if (received >= cut)
@@ -256,9 +331,9 @@ internal sealed class TestServer : IAsyncDisposable
 					break;
 				}
 
-				if (this.UploadPause > TimeSpan.Zero)
+				if (pause > TimeSpan.Zero)
 				{
-					await Task.Delay(this.UploadPause, context.RequestAborted);
+					await Task.Delay(pause, stop);
 				}
 			}
 
@@ -342,8 +417,8 @@ internal sealed class TestServer : IAsyncDisposable
 		this.app.MapPost("/moved-form", () => Results.Redirect("/form", permanent: false, preserveMethod: true));
 
 		// Resumable uploads
-		this.app.MapPost("/files", (HttpContext context) => this.ServeUploadAsync(context, null));
-		this.app.MapMethods("/files/{id}", ["HEAD", "PATCH"], (HttpContext context, string id) => this.ServeUploadAsync(context, id));
+		this.app.MapPost("/files", (HttpContext context) => this.ServeUploadAsync(context, null, context.RequestAborted));
+		this.app.MapMethods("/files/{id}", ["HEAD", "PATCH"], (HttpContext context, string id) => this.ServeUploadAloneAsync(context, id));
 
 		// The upload sent to another address with its body (307)
 		this.app.MapPost("/moved", () => Results.Redirect("/echo", permanent: false, preserveMethod: true));

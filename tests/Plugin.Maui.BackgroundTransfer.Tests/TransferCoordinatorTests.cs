@@ -306,10 +306,17 @@ public sealed class TransferCoordinatorTests : IAsyncLifetime
 	public async Task Forget_InTheHandler()
 	{
 		TransferCoordinator coordinator = this.Create();
-		this.handler.OnResult = r => coordinator.ForgetAsync(r.Id);
+		var watched = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+		this.handler.OnResult = async r =>
+		{
+			await watched.Task;
+			await coordinator.ForgetAsync(r.Id);
+		};
 
 		await coordinator.EnqueueAsync(this.Upload("forget", new byte[10]));
-		TransferResult result = await coordinator.WatchAsync("forget", Timeout());
+		Task<TransferResult> watching = coordinator.WatchAsync("forget", Timeout());
+		watched.SetResult();
+		TransferResult result = await watching;
 
 		Assert.Equal(TransferState.Completed, result.State);
 		Assert.Null(await coordinator.GetAsync("forget"));
@@ -325,7 +332,7 @@ public sealed class TransferCoordinatorTests : IAsyncLifetime
 	{
 		TransferCoordinator first = this.Create();
 		await first.EnqueueAsync(this.Upload("stop", new byte[50_000], "slow-answer"));
-		await WaitUntil(() => Task.FromResult(this.StoreContains("\"RequestSent\":true")));
+		await WaitUntil(() => Task.FromResult(this.StoreContains("\"RequestSent\":true") && this.server.WasHit("/slow-answer")));
 
 		await this.platforms[0].DisposeAsync();
 		this.platforms.Clear();
@@ -350,7 +357,7 @@ public sealed class TransferCoordinatorTests : IAsyncLifetime
 		TransferCoordinator coordinator = this.Create();
 		TransferRequest upload = this.Upload("again", new byte[50_000], "slow-answer");
 		await coordinator.EnqueueAsync(new TransferRequest(upload.Id, upload.Kind, upload.Uri) { BodyFilePath = upload.BodyFilePath, Idempotent = true });
-		await WaitUntil(() => Task.FromResult(this.StoreContains("\"RequestSent\":true")));
+		await WaitUntil(() => Task.FromResult(this.StoreContains("\"RequestSent\":true") && this.server.WasHit("/slow-answer")));
 
 		await this.platforms[0].DisposeAsync();
 		this.platforms.Clear();
@@ -657,7 +664,7 @@ public sealed class TransferCoordinatorTests : IAsyncLifetime
 	{
 		TransferCoordinator coordinator = this.Create();
 		await coordinator.EnqueueAsync(this.Upload("paused-late", new byte[50_000], "slow-answer"));
-		await WaitUntil(() => Task.FromResult(this.StoreContains("\"RequestSent\":true")));
+		await WaitUntil(() => Task.FromResult(this.StoreContains("\"RequestSent\":true") && this.server.WasHit("/slow-answer")));
 
 		Assert.True(await coordinator.PauseAsync("paused-late"));
 		Assert.False(await coordinator.ResumeAsync("paused-late"));
@@ -929,10 +936,10 @@ public sealed class TransferCoordinatorTests : IAsyncLifetime
 	public async Task Resumable_PausedAndResumedAfterRestart()
 	{
 		byte[] content = RandomNumberGenerator.GetBytes(3_000_000);
-		this.server.UploadPause = TimeSpan.FromMilliseconds(30);
+		this.server.UploadPause = TimeSpan.FromMilliseconds(100);
 		TransferCoordinator coordinator = this.Create();
 		await coordinator.EnqueueAsync(this.ResumableUpload("big", content));
-		await WaitUntilAsync(async () => (await coordinator.GetAsync("big"))!.Progress.BytesTransferred > 300_000);
+		await WaitUntilAsync(async () => (await coordinator.GetAsync("big"))!.Progress.BytesTransferred > 300_000 && this.server.HasUploadedBytes);
 		Assert.True(await coordinator.PauseAsync("big"));
 		await this.platforms[^1].DisposeAsync();
 		this.platforms.RemoveAt(this.platforms.Count - 1);
