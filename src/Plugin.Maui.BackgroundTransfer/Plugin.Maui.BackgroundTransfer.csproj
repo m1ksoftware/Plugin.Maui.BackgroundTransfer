@@ -1,0 +1,92 @@
+<!--
+  File:        Plugin.Maui.BackgroundTransfer.csproj
+  Project:     Plugin.Maui.BackgroundTransfer
+  Created:     2026-12-12
+  Author:      Michele Nucci
+
+  Copyright (c) 2026 Michele Nucci
+  SPDX-License-Identifier: Apache-2.0
+
+  Licensed under the Apache License, Version 2.0 (the "License"); you may not use this file except in compliance
+  with the License. You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software distributed under the License is distributed
+  on an "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the License for
+  the specific language governing permissions and limitations under the License.
+-->
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<!-- .NET 10 (LTS) and .NET 11. The plain targets hold the platform independent logic (queue, retries, errors, the
+		     managed transfers), for the unit tests; the transfers in the background run on Android (WorkManager in the
+		     foreground), iOS and Mac Catalyst (background NSURLSession) -->
+		<TargetFrameworks>net10.0;net10.0-android;net10.0-ios;net10.0-maccatalyst;net11.0;net11.0-android;net11.0-ios;net11.0-maccatalyst</TargetFrameworks>
+		<UseMaui>true</UseMaui>
+		<SingleProject>true</SingleProject>
+		<RootNamespace>Plugin.Maui.BackgroundTransfer</RootNamespace>
+
+		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">15.0</SupportedOSPlatformVersion>
+		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">24.0</SupportedOSPlatformVersion>
+		<!-- Mac Catalyst 17 (macOS 14) is the lowest of .NET 11 -->
+		<SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net10.0-maccatalyst'">15.0</SupportedOSPlatformVersion>
+		<SupportedOSPlatformVersion Condition="'$(TargetFramework)' == 'net11.0-maccatalyst'">17.0</SupportedOSPlatformVersion>
+
+		<!-- Mac Catalyst shares the code of iOS: its platform folder of the single project is Platforms/iOS -->
+		<MacCatalystProjectFolder Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'maccatalyst'">Platforms\iOS\</MacCatalystProjectFolder>
+
+		<!-- Every public member is documented: missing comments fail the build -->
+		<GenerateDocumentationFile>true</GenerateDocumentationFile>
+		<WarningsAsErrors>$(WarningsAsErrors);CS1591;CS1570;CS1572;CS1573;CS1574</WarningsAsErrors>
+	</PropertyGroup>
+
+	<!-- NuGet package: the release workflow takes the version from the tag -->
+	<PropertyGroup>
+		<PackageId>Plugin.Maui.BackgroundTransfer</PackageId>
+		<Version>1.0.0-preview.1</Version>
+		<Title>Background HTTP transfers for .NET MAUI</Title>
+		<Description>Uploads and downloads of large files that go on in the background on Android (WorkManager in the foreground, restarted after the process dies) and on iOS and Mac Catalyst (background NSURLSession): a persistent queue, progress with speed and time left, pause, resume and cancel, retries within a time window, errors by kind, the response of every request on a file, notifications; multipart forms and resumable uploads (tus) when asked.</Description>
+		<PackageTags>maui;dotnet-maui;upload;download;background;transfer;http;multipart;tus;resumable;workmanager;nsurlsession;android;ios;maccatalyst</PackageTags>
+		<PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+		<PackageReadmeFile>README.md</PackageReadmeFile>
+		<PackageIcon>icon.png</PackageIcon>
+		<PackageProjectUrl>$(RepositoryUrl)</PackageProjectUrl>
+		<PackageReleaseNotes>$(RepositoryUrl)/blob/main/CHANGELOG.md</PackageReleaseNotes>
+		<IsPackable>true</IsPackable>
+		<PublishRepositoryUrl>true</PublishRepositoryUrl>
+		<EmbedUntrackedSources>true</EmbedUntrackedSources>
+		<IncludeSymbols>true</IncludeSymbols>
+		<SymbolPackageFormat>snupkg</SymbolPackageFormat>
+		<EnablePackageValidation>true</EnablePackageValidation>
+	</PropertyGroup>
+
+	<!-- The lowest MAUI of each .NET: the apps can use any later service release -->
+	<ItemGroup Condition="$(TargetFramework.StartsWith('net10.0'))">
+		<PackageReference Include="Microsoft.Maui.Controls" Version="10.0.0" />
+	</ItemGroup>
+
+	<ItemGroup Condition="$(TargetFramework.StartsWith('net11.0'))">
+		<PackageReference Include="Microsoft.Maui.Controls" Version="11.0.0" />
+	</ItemGroup>
+
+	<!-- Android: WorkManager runs the queue, in the foreground while it transfers. The version of each .NET matches the
+	     AndroidX libraries of its MAUI (no conflicts of versions in the apps) -->
+	<ItemGroup Condition="'$(TargetFramework)' == 'net10.0-android'">
+		<PackageReference Include="Xamarin.AndroidX.Work.Runtime" Version="2.10.3" />
+	</ItemGroup>
+
+	<ItemGroup Condition="'$(TargetFramework)' == 'net11.0-android'">
+		<PackageReference Include="Xamarin.AndroidX.Work.Runtime" Version="2.12.0" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<!-- The README of the package: nuget.org renders Markdown only, so it is a copy without HTML, written by
+		     scripts/nuget-readme.sh -->
+		<None Include="..\..\docs\README.nuget.md" Pack="true" PackagePath="\README.md" />
+		<None Include="..\..\assets\icon.png" Pack="true" PackagePath="\" />
+		<None Include="..\..\NOTICE" Pack="true" PackagePath="\" />
+		<InternalsVisibleTo Include="Plugin.Maui.BackgroundTransfer.Tests" />
+	</ItemGroup>
+
+</Project>
